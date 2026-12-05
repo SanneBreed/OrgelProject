@@ -1,7 +1,38 @@
 {
   "permissions": {
     "allow": [
-      "Bash(git add:*)"
+      "Bash(git add:*)",
+      "Bash(docker ps:*)",
+      "Bash(docker exec:*)",
+      "Bash(python3:*)",
+      "Bash(docker compose:*)",
+      "Bash(docker-compose config:*)",
+      "Bash(docker-compose down:*)",
+      "Bash(docker-compose up:*)",
+      "Bash(docker run:*)",
+      "Bash(bash -n:*)",
+      "Bash(bash -n scripts/fetch_webmushra_uva_results.sh)",
+      "Bash(git checkout:*)",
+      "Bash(git rm:*)",
+      "Bash(git commit:*)",
+      "Bash(git push:*)",
+      "Bash(ls:*)",
+      "Bash(git fetch:*)",
+      "Bash(git branch:*)",
+      "Bash(git log:*)",
+      "Bash(git stash:*)",
+      "Bash(git merge:*)",
+      "Bash(.venv/bin/pip show:*)",
+      "Bash(.venv/bin/pip list:*)",
+      "Bash(.venv/bin/python:*)",
+      "Bash(PYTHONPATH=src .venv/bin/python:*)",
+      "Bash(find:*)",
+      "Bash(open -R:*)",
+      "Bash(while read f)",
+      "Bash(do)",
+      "Bash(basename:*)",
+      "Bash(done)",
+      "Bash(do python3 -c \"import wave; w=wave.open\\(''$f'',''r''\\); print\\(f''{w.getnframes\\(\\)/w.getframerate\\(\\):.3f}''\\); w.close\\(\\)\" done)"
     ]
   }
 }

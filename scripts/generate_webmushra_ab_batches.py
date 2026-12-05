@@ -41,7 +41,31 @@ DEFAULT_DEMO_SAME_PIPE_PER_BATCH = 1
 DEFAULT_DEMO_SAME_ORGAN_ANCHOR_PER_BATCH = 1
 DEFAULT_SEED = 20260413
 DEFAULT_SHORT_DEMO_TRIAL_COUNT = 10
-DEFAULT_ALLOWED_PASSWORDS = ("marcussen", "hans", "timbre")
+DEFAULT_ALLOWED_PASSWORDS = (
+    "marcussen",
+    "hans",
+    "timbre",
+    "qahftrxc",
+    "kafnafqo",
+    "fpvausie",
+    "yiccwpus",
+    "nzjovqwp",
+    "sbfhcgch",
+    "qjjfgyqp",
+    "esejzqor",
+    "vufaigfy",
+    "wirkxlgg",
+    "ogpxkfzn",
+    "cbcqukbj",
+    "znzwasrn",
+    "gqcllywg",
+    "nexwhqpd",
+    "tounaiay",
+    "wvhbwycm",
+    "bttdmogw",
+    "lfosfizq",
+    "lndfipff",
+)
 CONSENT_INFO_CONTENT = (
     "<p>I hereby declare that I have been clearly informed about the research "
     "Perceptual Similarity of Organ Timbre: Linking Listener Judgments to Computational Metrics "

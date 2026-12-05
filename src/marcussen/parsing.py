@@ -23,6 +23,9 @@ _NOTE_DISTANCE_RE = re.compile(
 )
 _DISTANCE_RE = re.compile(r"^(?P<prefix>.+?)\s+(?P<distance>CLOSE|DISTANT)$", re.IGNORECASE)
 
+# Matches processing chain suffixes appended during audio preparation (e.g. __toot1__trim__normalize)
+_PROCESSING_SUFFIX_RE = re.compile(r"__toot\d+(?:__[a-z_]+)*$", re.IGNORECASE)
+
 
 @dataclass(slots=True)
 class ParsedItem:
@@ -98,6 +101,9 @@ def parse_filename(path_like: str) -> ParsedItem:
     path_obj = Path(path_like)
     ext = path_obj.suffix.lower()
     raw_stem = path_obj.stem
+
+    # Strip processing chain suffixes (e.g. __toot1__trim__normalize) from prepared WAVs
+    raw_stem = _PROCESSING_SUFFIX_RE.sub("", raw_stem)
 
     if ext != ".flac":
         warnings.append(f"Unexpected extension {ext!r}; parser tuned for .flac")

@@ -208,19 +208,61 @@ def trim_audio(
     min_silence_seconds: float = DEFAULT_MIN_SILENCE_SECONDS,
     min_clip_seconds: float = DEFAULT_MIN_CLIP_SECONDS,
 ) -> np.ndarray:
-    """Trim leading and trailing silence while preserving internal gaps."""
+    """Trim leading and trailing silence while preserving internal gaps.
+
+    Uses a two-pass approach: first finds rough active regions using the
+    peak-referenced threshold, then recomputes the threshold relative to
+    the *median* power of those active regions. This prevents loud
+    transients from setting an overly aggressive threshold that would
+    trim away quieter sustained content (e.g. organ toots with a sharp
+    attack but a much quieter sustain).
+    """
     y_mono = y if y.ndim == 1 else y.mean(axis=1)
-    intervals = _active_intervals_from_power(
-        _smoothed_power(y_mono, sr),
+    power = _smoothed_power(y_mono, sr)
+
+    # --- Pass 1: coarse detection using peak-referenced threshold ---
+    coarse_intervals = _active_intervals_from_power(
+        power,
         sr,
         top_db=top_db,
         min_silence_seconds=min_silence_seconds,
         min_clip_seconds=min_clip_seconds,
     )
-    if not intervals:
+    if not coarse_intervals:
         return y
-    start = intervals[0][0]
-    end = intervals[-1][1]
+
+    # --- Pass 2: recompute threshold relative to median active power ---
+    active_power = np.concatenate(
+        [power[start:end] for start, end in coarse_intervals]
+    )
+    median_power = float(np.median(active_power))
+    if median_power > 0.0:
+        median_threshold = median_power / float(10 ** (top_db / 10.0))
+        max_power = float(np.max(power))
+        peak_threshold = max_power / float(10 ** (top_db / 10.0))
+        # Use the more permissive (lower) of the two thresholds so we
+        # never trim *more* aggressively than the original behaviour.
+        threshold = min(median_threshold, peak_threshold)
+        active_mask = power >= threshold
+        changes = np.diff(active_mask.astype(np.int8), prepend=0, append=0)
+        starts = np.flatnonzero(changes == 1)
+        ends = np.flatnonzero(changes == -1)
+        min_gap_samples = max(1, int(round(min_silence_seconds * sr)))
+        min_clip_samples = max(1, int(round(min_clip_seconds * sr)))
+        refined: list[tuple[int, int]] = []
+        for s, e in zip(starts.tolist(), ends.tolist()):
+            if e - s < min_clip_samples:
+                continue
+            if refined and s - refined[-1][1] <= min_gap_samples:
+                prev_start, _ = refined[-1]
+                refined[-1] = (prev_start, e)
+                continue
+            refined.append((s, e))
+        if refined:
+            coarse_intervals = refined
+
+    start = coarse_intervals[0][0]
+    end = coarse_intervals[-1][1]
     return y[start:end]
 
 

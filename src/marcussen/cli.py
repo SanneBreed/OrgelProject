@@ -169,6 +169,7 @@ def _cmd_prepare_listening_dataset(args: argparse.Namespace) -> int:
         expand_toots=True,
         trim=args.trim,
         normalize=args.normalize,
+        pitch_correct=not args.no_pitch_correct,
         steady_state_seconds=args.steady_state_seconds,
         debug_first_n_per_batch=50 if args.debug_first_50_per_batch else None,
     )
@@ -270,6 +271,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--normalize",
         action="store_true",
         help="Peak-normalize exported audio",
+    )
+    prepare_parser.add_argument(
+        "--no-pitch-correct",
+        action="store_true",
+        help="Disable pitch correction of exported audio",
     )
     prepare_parser.add_argument(
         "--steady-state-seconds",

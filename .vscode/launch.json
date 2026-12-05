@@ -5,7 +5,7 @@
       "name": "Marcussen: Parse -> CSV",
       "type": "debugpy",
       "request": "launch",
-      "python": "${workspaceFolder}/.venv/bin/python",
+      "python": "${workspaceFolder}/.venv/bin/python3",
       "module": "marcussen.cli",
       "cwd": "${workspaceFolder}",
       "console": "integratedTerminal",
@@ -108,6 +108,39 @@
       ]
     },
     {
+      "name": "Marcussen: Prepare Listening Dataset (Raw, No Pitch Correct)",
+      "type": "debugpy",
+      "request": "launch",
+      "python": "${workspaceFolder}/.venv/bin/python",
+      "module": "marcussen.cli",
+      "cwd": "${workspaceFolder}",
+      "console": "integratedTerminal",
+      "env": {
+        "PYTHONPATH": "${workspaceFolder}/src",
+        "MARCUSSEN_DATASET_ROOT": "${workspaceFolder}/Marcussen 1945-1975_FLAC_Dataset"
+      },
+      "args": [
+        "prepare_listening_dataset",
+        "--close-only",
+        "--out-dir",
+        "outputs/listening_experiment_pairs_raw",
+        "--trim",
+        "--no-pitch-correct"
+      ]
+    },
+    {
+      "name": "Marcussen: FAD clap_music on Raw Dataset",
+      "type": "debugpy",
+      "request": "launch",
+      "python": "${workspaceFolder}/.venv/bin/python",
+      "program": "${workspaceFolder}/src/marcussen/experiment.py",
+      "cwd": "${workspaceFolder}",
+      "console": "integratedTerminal",
+      "env": {
+        "PYTHONPATH": "${workspaceFolder}/src"
+      }
+    },
+    {
       "name": "webMUSHRA: Generate Batch YAMLs",
       "type": "debugpy",
       "request": "launch",
@@ -117,6 +150,20 @@
       "console": "integratedTerminal"
     },
     {
+      "name": "webMUSHRA: Deploy UvA (skip wav)",
+      "type": "node-terminal",
+      "request": "launch",
+      "command": "./scripts/deploy_webmushra_uva.sh --skip-wav",
+      "cwd": "${workspaceFolder}"
+    },
+    {
+      "name": "webMUSHRA: Deploy UvA (include wav)",
+      "type": "node-terminal",
+      "request": "launch",
+      "command": "./scripts/deploy_webmushra_uva.sh",
+      "cwd": "${workspaceFolder}"
+    },
+    {
       "name": "webMUSHRA: Serve Batch 01",
       "type": "node-terminal",
       "request": "launch",
@@ -124,7 +171,19 @@
       "cwd": "${workspaceFolder}/src/webMUSHRA",
       "serverReadyAction": {
         "pattern": "Development Server \\(http://localhost:8000\\) started",
-        "uriFormat": "http://localhost:8000/?config=marcussen_batches/marcussen_batch_01.yaml",
+        "uriFormat": "http://localhost:8000/?config=marcussen_batch_01.yaml",
+        "action": "openExternally"
+      }
+    },
+    {
+      "name": "webMUSHRA: Serve Batch 00",
+      "type": "node-terminal",
+      "request": "launch",
+      "command": "php -S localhost:8000",
+      "cwd": "${workspaceFolder}/src/webMUSHRA",
+      "serverReadyAction": {
+        "pattern": "Development Server \\(http://localhost:8000\\) started",
+        "uriFormat": "http://localhost:8000/?config=marcussen_batch_00.yaml",
         "action": "openExternally"
       }
     },
@@ -136,7 +195,7 @@
       "cwd": "${workspaceFolder}/src/webMUSHRA",
       "serverReadyAction": {
         "pattern": "Development Server \\(http://localhost:8000\\) started",
-        "uriFormat": "http://localhost:8000/?config=marcussen_batches/marcussen_batch_01_short.yaml",
+        "uriFormat": "http://localhost:8000/?config=marcussen_batch_01_short.yaml",
         "action": "openExternally"
       }
     }

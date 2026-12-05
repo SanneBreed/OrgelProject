@@ -7,248 +7,136 @@ import logging
 from pathlib import Path
 from typing import Any
 
-import librosa
+import numpy as np
 from tqdm.auto import tqdm
 
 from .dataset import MarcussenDataset
 from .parsing import ParsedItem
 from .pairs import cross_organ_pair_count, iter_cross_organ_pairs
 
-import re
-import tempfile
-import shutil
-import subprocess
-
 logger = logging.getLogger(__name__)
+
+# ---------------------------------------------------------------------------
+# Model registry — maps metric name to fadtk ModelLoader constructor
+# ---------------------------------------------------------------------------
+_FADTK_METRIC_MODELS: dict[str, tuple[str, dict[str, Any]]] = {
+    "fad_clap_music": ("CLAPLaionModel", {"type": "music"}),
+    "fad_clap_audio": ("CLAPLaionModel", {"type": "audio"}),
+    "fad_vggish": ("VGGishModel", {}),
+    "fad_mert_95m": ("MERTModel", {}),
+}
+
+
+def _load_fadtk_model(metric: str):
+    """Load and return a FrechetAudioDistance instance for the given metric."""
+    import fadtk
+
+    if metric not in _FADTK_METRIC_MODELS:
+        raise ValueError(f"Unknown fadtk metric: {metric!r}")
+
+    cls_name, kwargs = _FADTK_METRIC_MODELS[metric]
+    model_cls = getattr(fadtk, cls_name)
+    ml = model_cls(**kwargs) if kwargs else model_cls()
+    fad = fadtk.FrechetAudioDistance(ml, audio_load_worker=1, load_model=True)
+    return fad
+
+
+def _cache_embeddings_for_files(fad, file_paths: list[str]) -> None:
+    """Pre-compute and cache embeddings for all audio files."""
+    uncached = []
+    for path in file_paths:
+        from fadtk import get_cache_embedding_path
+        cache = get_cache_embedding_path(fad.ml.name, path)
+        if not cache.exists():
+            uncached.append(path)
+
+    if not uncached:
+        logger.info("All %d embeddings already cached", len(file_paths))
+        return
+
+    logger.info("Computing embeddings for %d files (%d already cached)...",
+                len(uncached), len(file_paths) - len(uncached))
+
+    progress = tqdm(total=len(uncached), desc="Computing embeddings", unit="file")
+    for path in uncached:
+        progress.set_postfix_str(Path(path).name[-40:], refresh=True)
+        fad.cache_embedding_file(path)
+        progress.update(1)
+    progress.close()
+
+
+def _load_embedding(fad, file_path: str) -> np.ndarray:
+    """Load a cached embedding for a single file."""
+    from fadtk import get_cache_embedding_path
+    cache = get_cache_embedding_path(fad.ml.name, file_path)
+    return np.load(cache)
+
+
+_MIN_EMBEDDING_FRAMES = 2
+
+
+def _embedding_distance(emb_a: np.ndarray, emb_b: np.ndarray) -> float:
+    """Compute Frechet distance between two single-file embeddings.
+
+    Each embedding is a (T, D) matrix of frame-level features. We compute
+    per-file statistics (mean, covariance) and then Frechet distance.
+
+    Raises ValueError when either embedding has fewer than
+    ``_MIN_EMBEDDING_FRAMES`` frames, since a meaningful covariance
+    matrix (and therefore Frechet distance) cannot be computed from a
+    single observation.
+    """
+    from fadtk import calc_frechet_distance
+
+    for label, emb in (("a", emb_a), ("b", emb_b)):
+        if emb.ndim < 2 or emb.shape[0] < _MIN_EMBEDDING_FRAMES:
+            raise ValueError(
+                f"Embedding {label} has only {emb.shape[0]} frame(s); "
+                f"need >= {_MIN_EMBEDDING_FRAMES} for Frechet distance"
+            )
+
+    mu_a = np.mean(emb_a, axis=0)
+    cov_a = np.cov(emb_a, rowvar=False)
+    mu_b = np.mean(emb_b, axis=0)
+    cov_b = np.cov(emb_b, rowvar=False)
+
+    return float(calc_frechet_distance(mu_a, cov_a, mu_b, cov_b))
 
 
 def _placeholder_distance(item_a: ParsedItem, item_b: ParsedItem) -> float:
-    """Return a constant placeholder score.
-
-    # TODO: Replace this placeholder with the real distance implementation.
-    # TODO: Before running a real metric, we may need to trim clips and/or
-    #       write preprocessed snippets to temporary files.
-    """
+    """Return a constant placeholder score."""
+    import librosa
     y_a, sr_a = librosa.load(item_a.path, sr=None, mono=True)
     y_b, sr_b = librosa.load(item_b.path, sr=None, mono=True)
     _ = (y_a, sr_a, y_b, sr_b)
     return 999.0
 
 
-def _fad_clap_music_distance(item_a: ParsedItem, item_b: ParsedItem) -> float:
+def compare_pair(
+    item_a: ParsedItem,
+    item_b: ParsedItem,
+    metric: str = "placeholder",
+    *,
+    _fad=None,
+    _embeddings: dict[str, np.ndarray] | None = None,
+) -> float:
+    """Compute one pairwise comparison score.
+
+    When _fad and _embeddings are provided, uses pre-cached embeddings
+    instead of spawning subprocesses.
     """
-    Compute Frechet Audio Distance using FADTK and CLAP LAION music model.
-    """
-
-    with tempfile.TemporaryDirectory() as tmpdir:
-        tmpdir = Path(tmpdir)
-
-        dir_a = tmpdir / "a"
-        dir_b = tmpdir / "b"
-        dir_a.mkdir()
-        dir_b.mkdir()
-
-        shutil.copy(item_a.path, dir_a / Path(item_a.path).name)
-        shutil.copy(item_b.path, dir_b / Path(item_b.path).name)
-
-        cmd = [
-            "fadtk",
-            "clap-laion-music",
-            str(dir_a),
-            str(dir_b),
-            "--workers",
-            "1",  # IMPORTANT for Windows stability
-        ]
-
-        result = subprocess.run(
-            cmd,
-            capture_output=True,
-            text=True,
-        )
-
-        output = result.stdout + "\n" + result.stderr
-
-        if result.returncode != 0:
-            raise RuntimeError(f"FADTK failed:\n{output}")
-
-        # Look specifically for the printed score line
-        match = re.search(
-            r"score between .* is:\s*([-+]?\d*\.\d+|\d+)",
-            output
-        )
-
-        if not match:
-            raise ValueError(f"Could not parse FAD score.\nFull output:\n{output}")
-
-        return float(match.group(1))
-    
-def _fad_clap_audio_distance(item_a: ParsedItem, item_b: ParsedItem) -> float:
-    """
-    Compute Frechet Audio Distance using FADTK and CLAP LAION audio model.
-    """
-
-    with tempfile.TemporaryDirectory() as tmpdir:
-        tmpdir = Path(tmpdir)
-
-        dir_a = tmpdir / "a"
-        dir_b = tmpdir / "b"
-        dir_a.mkdir()
-        dir_b.mkdir()
-
-        shutil.copy(item_a.path, dir_a / Path(item_a.path).name)
-        shutil.copy(item_b.path, dir_b / Path(item_b.path).name)
-
-        cmd = [
-            "fadtk",
-            "clap-laion-audio",
-            str(dir_a),
-            str(dir_b),
-            "--workers",
-            "1",  # IMPORTANT for Windows stability
-        ]
-
-        result = subprocess.run(
-            cmd,
-            capture_output=True,
-            text=True,
-        )
-
-        output = result.stdout + "\n" + result.stderr
-
-        if result.returncode != 0:
-            raise RuntimeError(f"FADTK failed:\n{output}")
-
-        # Look specifically for the printed score line
-        match = re.search(
-            r"score between .* is:\s*([-+]?\d*\.\d+|\d+)",
-            output
-        )
-
-        if not match:
-            raise ValueError(f"Could not parse FAD score.\nFull output:\n{output}")
-
-        return float(match.group(1))
-
-def _fad_vggish_distance(item_a: ParsedItem, item_b: ParsedItem) -> float:
-    """
-    Compute Frechet Audio Distance using FADTK and VGGISH model.
-    """
-
-    with tempfile.TemporaryDirectory() as tmpdir:
-        tmpdir = Path(tmpdir)
-
-        dir_a = tmpdir / "a"
-        dir_b = tmpdir / "b"
-        dir_a.mkdir()
-        dir_b.mkdir()
-
-        shutil.copy(item_a.path, dir_a / Path(item_a.path).name)
-        shutil.copy(item_b.path, dir_b / Path(item_b.path).name)
-
-        cmd = [
-            "fadtk",
-            "vggish",
-            str(dir_a),
-            str(dir_b),
-            "--workers",
-            "1",  # IMPORTANT for Windows stability
-        ]
-
-        result = subprocess.run(
-            cmd,
-            capture_output=True,
-            text=True,
-        )
-
-        output = result.stdout + "\n" + result.stderr
-
-        if result.returncode != 0:
-            raise RuntimeError(f"FADTK failed:\n{output}")
-
-        # Look specifically for the printed score line
-        match = re.search(
-            r"score between .* is:\s*([-+]?\d*\.\d+|\d+)",
-            output
-        )
-
-        if not match:
-            raise ValueError(f"Could not parse FAD score.\nFull output:\n{output}")
-
-        return float(match.group(1))
-
-def _fad_mert_distance(item_a: ParsedItem, item_b: ParsedItem) -> float:
-    """
-    Compute Frechet Audio Distance using FADTK and MERT model.
-    """
-
-    with tempfile.TemporaryDirectory() as tmpdir:
-        tmpdir = Path(tmpdir)
-
-        dir_a = tmpdir / "a"
-        dir_b = tmpdir / "b"
-        dir_a.mkdir()
-        dir_b.mkdir()
-
-        shutil.copy(item_a.path, dir_a / Path(item_a.path).name)
-        shutil.copy(item_b.path, dir_b / Path(item_b.path).name)
-
-        cmd = [
-            "fadtk",
-            "MERT-v1-95M",
-            str(dir_a),
-            str(dir_b),
-            "--workers",
-            "1",  # IMPORTANT for Windows stability
-        ]
-
-        result = subprocess.run(
-            cmd,
-            capture_output=True,
-            text=True,
-        )
-
-        output = result.stdout + "\n" + result.stderr
-
-        if result.returncode != 0:
-            raise RuntimeError(f"FADTK failed:\n{output}")
-
-        # Look specifically for the printed score line
-        match = re.search(
-            r"score between .* is:\s*([-+]?\d*\.\d+|\d+)",
-            output
-        )
-
-        if not match:
-            raise ValueError(f"Could not parse FAD score.\nFull output:\n{output}")
-
-        return float(match.group(1))
-
-
-def compare_pair(item_a: ParsedItem, item_b: ParsedItem, metric: str = "placeholder") -> float:
-    """Compute one pairwise comparison score."""
-    family = item_a.meta.get("family", "_")
-    organ_a = item_a.meta.get("organ_id", "_")
-    organ_b = item_b.meta.get("organ_id", "_")
-    logger.debug(
-        "compare_pair family=%s differences=(organ_id:%s vs organ_id:%s)",
-        family,
-        organ_a,
-        organ_b,
-    )
     if metric == "placeholder":
         return _placeholder_distance(item_a, item_b)
 
-    if metric == "fad_clap_music":
-        return _fad_clap_music_distance(item_a, item_b)
-    
-    if metric == "fad_clap_audio":
-        return _fad_clap_audio_distance(item_a, item_b)
-
-    if metric == "fad_vggish":
-        return _fad_vggish_distance(item_a, item_b)
-    
-    if metric == "fad_mert_95m":
-        return _fad_mert_distance(item_a, item_b)
+    if metric in _FADTK_METRIC_MODELS:
+        if _embeddings is None:
+            raise RuntimeError(
+                f"Metric {metric!r} requires pre-cached embeddings. "
+                "Use run_within_group() which handles this automatically."
+            )
+        emb_a = _embeddings[item_a.path]
+        emb_b = _embeddings[item_b.path]
+        return _embedding_distance(emb_a, emb_b)
 
     raise ValueError(f"Unsupported metric: {metric!r}")
 
@@ -268,6 +156,31 @@ def run_within_group(
 
     grouped = dataset.class_groups()
 
+    # --- Pre-load fadtk model and cache embeddings if using a FAD metric ---
+    fad = None
+    embeddings: dict[str, np.ndarray] | None = None
+
+    if metric in _FADTK_METRIC_MODELS:
+        # Collect all unique file paths that will be compared
+        all_paths: set[str] = set()
+        for items in grouped.values():
+            if len(items) >= 2:
+                for item in items:
+                    all_paths.add(item.path)
+
+        logger.info("Loading %s model...", metric)
+        fad = _load_fadtk_model(metric)
+
+        # Pre-compute embeddings for all files (one model load, one pass)
+        _cache_embeddings_for_files(fad, sorted(all_paths))
+
+        # Load all embeddings into memory for fast pairwise comparison
+        logger.info("Loading %d cached embeddings into memory...", len(all_paths))
+        embeddings = {}
+        for path in all_paths:
+            embeddings[path] = _load_embedding(fad, path)
+
+    # --- Run pairwise comparisons ---
     fieldnames = [
         "family",
         "division",
@@ -332,7 +245,10 @@ def run_within_group(
                     }
 
                     try:
-                        score = compare_pair(item_a, item_b, metric=metric)
+                        score = compare_pair(
+                            item_a, item_b, metric=metric,
+                            _fad=fad, _embeddings=embeddings,
+                        )
                         row["score"] = f"{score:.8f}"
                     except Exception as exc:
                         row["status"] = "error"

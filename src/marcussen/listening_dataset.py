@@ -34,7 +34,7 @@ from .parsing import ParsedItem
 
 logger = logging.getLogger(__name__)
 
-LISTENING_DATASET_TOOT_INDICES = (1, 2)
+LISTENING_DATASET_TOOT_INDICES = (1, 2, 3)
 CROSS_ORGAN_TOOT_INDEX = 1
 SAME_ORGAN_CONTROL_TOOT_PAIR = (1, 2)
 PAIR_ROLE_CROSS_ORGAN_MAIN = "cross_organ_main"
@@ -112,6 +112,7 @@ def _prepare_source_items(
     trim: bool,
     normalize: bool,
     steady_state_seconds: float | None,
+    pitch_correct: bool = True,
 ) -> list[ListeningDatasetItem]:
     prepared_items: list[ListeningDatasetItem] = []
     rel_source_path = _path_relative_to_root(item.path, dataset_root)
@@ -126,7 +127,7 @@ def _prepare_source_items(
         trim=trim,
         normalize=normalize,
         steady_state_seconds=steady_state_seconds,
-        pitch_correct=bool(organ_tuning_profiles),
+        pitch_correct=pitch_correct and bool(organ_tuning_profiles),
         pitch_shift_steps=0.0 if organ_profile is None else organ_profile.applied_shift_cents / 100.0,
     )
     for prepared in prepared_files:
@@ -528,6 +529,7 @@ def prepare_listening_dataset(
     expand_toots: bool = True,
     trim: bool = False,
     normalize: bool = False,
+    pitch_correct: bool = True,
     steady_state_seconds: float | None = None,
     debug_first_n_per_batch: int | None = None,
 ) -> dict[str, Any]:
@@ -549,6 +551,22 @@ def prepare_listening_dataset(
     _write_tuning_report(tuning_report_path, organ_tuning_profiles)
     csv_path = out_root / csv_name
     grouped = dataset.class_groups()
+
+    # Log group statistics and estimated cross-organ pair count
+    total_items = sum(len(items) for items in grouped.values())
+    estimated_cross_organ_pairs = sum(
+        len(items) * (len(items) - 1) // 2
+        for items in grouped.values()
+        if len(items) >= 2
+    )
+    groups_with_pairs = sum(1 for items in grouped.values() if len(items) >= 2)
+    logger.info(
+        "Dataset groups: %d total (%d with ≥2 items), %d items, ~%d estimated cross-organ pairs",
+        len(grouped),
+        groups_with_pairs,
+        total_items,
+        estimated_cross_organ_pairs,
+    )
 
     fieldnames = [
         "pair_id",
@@ -594,13 +612,11 @@ def prepare_listening_dataset(
     referenced_wav_paths: set[str] = set()
     control_rows: list[dict[str, Any]] = []
     anchor_candidate_items: list[ListeningDatasetItem] = []
-    total_pairs = None
-
     with csv_path.open("w", newline="", encoding="utf-8") as handle:
         writer = csv.DictWriter(handle, fieldnames=fieldnames)
         writer.writeheader()
 
-        with tqdm(total=total_pairs, desc="Preparing listening dataset", unit="pair") as progress:
+        with tqdm(total=estimated_cross_organ_pairs, desc="Preparing listening dataset", unit="pair") as progress:
             target_batches = _target_batches(expand_toots=expand_toots)
             for _, source_items in grouped.items():
                 if max_pairs is not None and rows_written >= max_pairs:
@@ -634,6 +650,7 @@ def prepare_listening_dataset(
                         trim=trim,
                         normalize=normalize,
                         steady_state_seconds=steady_state_seconds,
+                        pitch_correct=pitch_correct,
                     )
 
                     for prepared_item in prepared_items:
